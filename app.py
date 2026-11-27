@@ -3,14 +3,18 @@ app.py — Urban Air Quality Assistant  |  Streamlit front-end.
 
 Accessibility notes
 -------------------
-* Color is never the sole indicator of status — every badge includes a text label.
-* All form controls have explicit labels.
-* Metric cards include aria-friendly alt text via markdown headings.
-* High-contrast color palette (WCAG AA compliant backgrounds with dark text).
+- Color is never the sole indicator of status — every badge includes a text label.
+- All form controls have explicit labels.
+- Metric cards include aria-friendly alt text via markdown headings.
+- High-contrast color palette (WCAG AA compliant backgrounds with dark text).
 """
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
+
+import pandas as pd
 import streamlit as st
 
 from urban_air_assistant.ai_advisor import (
@@ -65,12 +69,33 @@ st.markdown(
         color: #fff;
         margin-bottom: 12px;
     }
-    .aqi-good        { background: #38a169; }
-    .aqi-satisfactory{ background: #d69e2e; color: #1a1a1a; }
-    .aqi-moderate    { background: #dd6b20; }
-    .aqi-poor        { background: #c53030; }
-    .aqi-verypoor    { background: #702459; }
-    .aqi-severe      { background: #1a202c; }
+    .aqi-good        { background: #2f855a; color: #ffffff; }
+    .aqi-satisfactory{ background: #d69e2e; color: #1a202c; }
+    .aqi-moderate    { background: #dd6b20; color: #ffffff; }
+    .aqi-poor        { background: #c53030; color: #ffffff; }
+    .aqi-verypoor    { background: #702459; color: #ffffff; }
+    .aqi-severe      { background: #1a202c; color: #ffffff; }
+
+    /* High-visibility download buttons */
+    div[data-testid="stDownloadButton"] > button {
+        background-color: #1b4332;
+        color: #ffffff;
+        border: 1px solid #143326;
+        border-radius: 8px;
+        padding: 0.65rem 1.15rem;
+        min-height: 2.85rem;
+        font-size: 0.96rem;
+        font-weight: 700;
+        transition: background-color 0.15s ease, transform 0.1s ease;
+    }
+    div[data-testid="stDownloadButton"] > button:hover {
+        background-color: #2d6a4f;
+        color: #ffffff;
+        border-color: #1b4332;
+    }
+    div[data-testid="stDownloadButton"] > button:active {
+        transform: translateY(1px);
+    }
 
     /* Section divider */
     hr { border: 1px solid #e2e8f0; margin: 24px 0; }
@@ -80,7 +105,65 @@ st.markdown(
 )
 
 # ---------------------------------------------------------------------------
-# Cached API call
+# Session state defaults & quick presets
+# ---------------------------------------------------------------------------
+
+_PRESETS: dict[str, dict[str, object]] = {
+    "delhi_severe": {
+        "city_input": "Delhi",
+        "sensitivity": SENSITIVITY_OPTIONS[0],
+        "has_purifier": False,
+        "commute_mode": "Car (Petrol)" if "Car (Petrol)" in COMMUTE_MODES else COMMUTE_MODES[0],
+        "commute_km": 15.0,
+        "language": SUPPORTED_LANGUAGES[0],
+    },
+    "bengaluru_clean": {
+        "city_input": "Bengaluru",
+        "sensitivity": "Asthma" if "Asthma" in SENSITIVITY_OPTIONS else SENSITIVITY_OPTIONS[0],
+        "has_purifier": True,
+        "commute_mode": "Metro/Train" if "Metro/Train" in COMMUTE_MODES else COMMUTE_MODES[0],
+        "commute_km": 17.5,
+        "language": SUPPORTED_LANGUAGES[0],
+    },
+    "mumbai_moderate": {
+        "city_input": "Mumbai",
+        "sensitivity": SENSITIVITY_OPTIONS[0],
+        "has_purifier": False,
+        "commute_mode": "Bus" if "Bus" in COMMUTE_MODES else COMMUTE_MODES[0],
+        "commute_km": 12.0,
+        "language": "Hindi" if "Hindi" in SUPPORTED_LANGUAGES else SUPPORTED_LANGUAGES[0],
+    },
+}
+
+
+def _init_session_state() -> None:
+    defaults: dict[str, object] = {
+        "city_input": "Delhi",
+        "sensitivity": SENSITIVITY_OPTIONS[0],
+        "has_purifier": False,
+        "commute_mode": COMMUTE_MODES[0],
+        "commute_km": 10.0,
+        "language": SUPPORTED_LANGUAGES[0],
+        "has_analyzed": False,
+    }
+    for key, val in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = val
+
+
+def _apply_preset(preset_key: str) -> None:
+    preset = _PRESETS.get(preset_key)
+    if not preset:
+        return
+    for key, val in preset.items():
+        st.session_state[key] = val
+    st.session_state["has_analyzed"] = True
+
+
+_init_session_state()
+
+# ---------------------------------------------------------------------------
+# Cached API call & report helpers
 # ---------------------------------------------------------------------------
 
 
@@ -88,6 +171,78 @@ st.markdown(
 def cached_fetch_air_quality(city: str) -> AirQualitySnapshot:
     """Cached wrapper — refreshes every 10 minutes."""
     return fetch_city_air_quality(city)
+
+
+def _build_commute_comparison(
+    snapshot: AirQualitySnapshot,
+    has_purifier: bool,
+    commute_km: float,
+) -> pd.DataFrame:
+    """Build a compact monthly CO2 comparison table across available commute modes."""
+    rows: list[dict[str, object]] = []
+    for mode in COMMUTE_MODES:
+        mode_metrics = calculate_impact_metrics(snapshot, has_purifier, mode, commute_km)
+        rows.append(
+            {
+                "Commute Mode": mode,
+                "Daily CO₂ (kg)": round(mode_metrics.daily_co2_kg, 2),
+                "Monthly CO₂ (kg)": round(mode_metrics.monthly_co2_kg, 1),
+                "Monthly Saved (kg/mo)": round(mode_metrics.co2_saved_monthly_kg, 1),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _slugify_filename(name: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", name.strip().lower()).strip("_")
+    return cleaned or "air_quality"
+
+
+def _build_report_markdown(
+    city: str,
+    snapshot: AirQualitySnapshot,
+    metrics: object,
+    sensitivity: str,
+    has_purifier: bool,
+    commute_mode: str,
+    commute_km: float,
+    language: str,
+    advice: str,
+) -> str:
+    """Format a clean downloadable Markdown report."""
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    purifier_status = "Yes (~80% indoor PM2.5 reduction)" if has_purifier else "No"
+
+    return (
+        f"# Urban Air Quality Action Plan — {city}\n\n"
+        f"- **Generated:** {timestamp}\n"
+        f"- **CPCB AQI:** {snapshot.aqi} ({snapshot.aqi_category})\n"
+        f"- **Pollutants:** PM2.5 {snapshot.pm25:.1f} µg/m³ | "
+        f"PM10 {snapshot.pm10:.1f} µg/m³ | "
+        f"NO₂ {snapshot.no2:.1f} µg/m³ | "
+        f"Ozone {snapshot.ozone:.1f} µg/m³\n"
+        f"- **Best Ventilation Window:** {snapshot.best_ventilation_window}\n"
+        f"- **Cigarette-Equivalent Exposure:** {snapshot.cigarette_equivalent:.1f} cigarettes/day\n"
+        f"- **Health Risk:** {metrics.health_risk_label} — {metrics.health_risk_detail}\n"
+        f"- **Commute:** {commute_mode} ({commute_km:.1f} km one-way) | "
+        f"Daily CO₂: {metrics.daily_co2_kg:.2f} kg | "
+        f"Monthly CO₂: {metrics.monthly_co2_kg:.1f} kg | "
+        f"Monthly Saved: {metrics.co2_saved_monthly_kg:.1f} kg/mo\n"
+        f"- **Household Sensitivity:** {sensitivity} | **Purifier Installed:** {purifier_status}\n"
+        f"- **Language:** {language}\n\n"
+        f"## Personalised Sustainability Plan\n\n"
+        f"{advice}\n\n"
+        f"---\n"
+        f"*Data source: Open-Meteo Air Quality API · Scale: CPCB India · "
+        f"Informational guidance only (not medical advice).*\n"
+    )
+
+
+def _build_report_text(markdown_report: str) -> str:
+    """Convert Markdown report into plain text for .txt download."""
+    plain = re.sub(r"^#+\s*", "", markdown_report, flags=re.MULTILINE)
+    plain = plain.replace("**", "").replace("*", "")
+    return plain
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +284,7 @@ with st.sidebar.form("profile_form", clear_on_submit=False):
     st.markdown("### 📍 Location")
     city_input = st.text_input(
         "City name",
-        value="Delhi",
+        key="city_input",
         max_chars=60,
         help="Enter an Indian city name (max 60 characters).",
         placeholder="e.g. Mumbai, Hyderabad, Bengaluru",
@@ -139,12 +294,12 @@ with st.sidebar.form("profile_form", clear_on_submit=False):
     sensitivity = st.selectbox(
         "Household sensitivity",
         options=list(SENSITIVITY_OPTIONS),
-        index=0,
+        key="sensitivity",
         help="Select the most sensitive group in your household.",
     )
     has_purifier = st.toggle(
         "Air purifier installed",
-        value=False,
+        key="has_purifier",
         help="HEPA purifier typically reduces indoor PM2.5 by ~80%.",
     )
 
@@ -152,13 +307,13 @@ with st.sidebar.form("profile_form", clear_on_submit=False):
     commute_mode = st.selectbox(
         "Commute mode",
         options=list(COMMUTE_MODES),
-        index=0,
+        key="commute_mode",
     )
     commute_km = st.number_input(
         "One-way distance (km)",
         min_value=0.0,
         max_value=500.0,
-        value=10.0,
+        key="commute_km",
         step=0.5,
         help="One-way commute distance in kilometres.",
     )
@@ -167,7 +322,7 @@ with st.sidebar.form("profile_form", clear_on_submit=False):
     language = st.selectbox(
         "Response language",
         options=list(SUPPORTED_LANGUAGES),
-        index=0,
+        key="language",
     )
 
     submitted = st.form_submit_button(
@@ -175,6 +330,9 @@ with st.sidebar.form("profile_form", clear_on_submit=False):
         use_container_width=True,
         type="primary",
     )
+
+if submitted:
+    st.session_state["has_analyzed"] = True
 
 # ---------------------------------------------------------------------------
 # Main content area
@@ -186,17 +344,49 @@ st.markdown(
     "and an AI-generated sustainability plan — tailored to your household."
 )
 
-if not submitted:
+# Quick scenario presets for fast exploration / demoing
+st.caption("⚡ Quick sample profiles:")
+p_col1, p_col2, p_col3 = st.columns(3)
+with p_col1:
+    st.button(
+        "🚨 Delhi · Petrol Car (15 km)",
+        use_container_width=True,
+        on_click=_apply_preset,
+        args=("delhi_severe",),
+    )
+with p_col2:
+    st.button(
+        "🌿 Bengaluru · Asthma + Purifier",
+        use_container_width=True,
+        on_click=_apply_preset,
+        args=("bengaluru_clean",),
+    )
+with p_col3:
+    st.button(
+        "🇮🇳 Mumbai · Bus (Hindi)",
+        use_container_width=True,
+        on_click=_apply_preset,
+        args=("mumbai_moderate",),
+    )
+
+if not st.session_state["has_analyzed"]:
     st.info(
         "👈 Fill in your household profile in the sidebar and click "
-        "**Analyse Air Quality** to get started.",
+        "**Analyse Air Quality** — or pick a quick sample profile above to get started.",
         icon="ℹ️",
     )
     st.stop()
 
+active_city_input = str(st.session_state["city_input"])
+active_sensitivity = str(st.session_state["sensitivity"])
+active_has_purifier = bool(st.session_state["has_purifier"])
+active_commute_mode = str(st.session_state["commute_mode"])
+active_commute_km = float(st.session_state["commute_km"])
+active_language = str(st.session_state["language"])
+
 # --- Validate city input ---
 try:
-    city = sanitize_city_name(city_input)
+    city = sanitize_city_name(active_city_input)
 except ValueError as exc:
     st.error(f"**Invalid city name:** {exc}", icon="🚫")
     st.stop()
@@ -207,8 +397,7 @@ with st.spinner(f"Fetching live air quality data for **{city}**…"):
         snapshot = cached_fetch_air_quality(city)
     except ValueError as exc:
         st.error(
-            f"**City not found:** {exc}\n\n"
-            "Please check the spelling or try a nearby major city.",
+            f"**City not found:** {exc}\n\nPlease check the spelling or try a nearby major city.",
             icon="🗺️",
         )
         st.stop()
@@ -221,7 +410,12 @@ with st.spinner(f"Fetching live air quality data for **{city}**…"):
         )
         st.stop()
 
-metrics = calculate_impact_metrics(snapshot, has_purifier, commute_mode, commute_km)
+metrics = calculate_impact_metrics(
+    snapshot,
+    active_has_purifier,
+    active_commute_mode,
+    active_commute_km,
+)
 
 # ---------------------------------------------------------------------------
 # Section 1 — Live AQI Overview
@@ -237,26 +431,22 @@ col1, col2, col3, col4 = st.columns(4)
 
 with col1:
     st.markdown(
-        f'<div class="metric-card"><h4>PM2.5 (µg/m³)</h4>'
-        f"<p>{snapshot.pm25:.1f}</p></div>",
+        f'<div class="metric-card"><h4>PM2.5 (µg/m³)</h4><p>{snapshot.pm25:.1f}</p></div>',
         unsafe_allow_html=True,
     )
 with col2:
     st.markdown(
-        f'<div class="metric-card"><h4>PM10 (µg/m³)</h4>'
-        f"<p>{snapshot.pm10:.1f}</p></div>",
+        f'<div class="metric-card"><h4>PM10 (µg/m³)</h4><p>{snapshot.pm10:.1f}</p></div>',
         unsafe_allow_html=True,
     )
 with col3:
     st.markdown(
-        f'<div class="metric-card"><h4>NO₂ (µg/m³)</h4>'
-        f"<p>{snapshot.no2:.1f}</p></div>",
+        f'<div class="metric-card"><h4>NO₂ (µg/m³)</h4><p>{snapshot.no2:.1f}</p></div>',
         unsafe_allow_html=True,
     )
 with col4:
     st.markdown(
-        f'<div class="metric-card"><h4>Ozone (µg/m³)</h4>'
-        f"<p>{snapshot.ozone:.1f}</p></div>",
+        f'<div class="metric-card"><h4>Ozone (µg/m³)</h4><p>{snapshot.ozone:.1f}</p></div>',
         unsafe_allow_html=True,
     )
 
@@ -289,8 +479,7 @@ risk_color = {
 }.get(metrics.health_risk_label, "⚠️")
 
 st.markdown(
-    f"{risk_color} **Health Risk:** {metrics.health_risk_label} — "
-    f"*{metrics.health_risk_detail}*"
+    f"{risk_color} **Health Risk:** {metrics.health_risk_label} — *{metrics.health_risk_detail}*"
 )
 
 col5, col6, col7 = st.columns(3)
@@ -313,7 +502,7 @@ with col7:
         unsafe_allow_html=True,
     )
 
-if has_purifier:
+if active_has_purifier:
     st.success(
         f"🌀 **Air purifier active** — indoor PM2.5 reduced by ~{metrics.indoor_improvement_pct:.0f}%.",
         icon="✅",
@@ -324,15 +513,25 @@ else:
         icon="💡",
     )
 
+with st.expander(
+    f"🚆 Compare Monthly CO₂ Across Commute Modes ({active_commute_km:.1f} km one-way)"
+):
+    comparison_df = _build_commute_comparison(
+        snapshot=snapshot,
+        has_purifier=active_has_purifier,
+        commute_km=active_commute_km,
+    )
+    st.dataframe(comparison_df, use_container_width=True, hide_index=True)
+
 # ---------------------------------------------------------------------------
-# Section 3 — AI-Generated Plan
+# Section 3 — AI-Generated Plan & Export
 # ---------------------------------------------------------------------------
 
 st.markdown("---")
 st.markdown("## 🤖 Your Personalised Sustainability Plan")
 st.caption(
-    f"Generated for: **{city}** | Sensitivity: **{sensitivity}** | "
-    f"Language: **{language}** | Commute: **{commute_mode}** ({commute_km:.0f} km)"
+    f"Generated for: **{city}** | Sensitivity: **{active_sensitivity}** | "
+    f"Language: **{active_language}** | Commute: **{active_commute_mode}** ({active_commute_km:.0f} km)"
 )
 
 with st.spinner("Generating your personalised plan with Gemini AI…"):
@@ -340,14 +539,49 @@ with st.spinner("Generating your personalised plan with Gemini AI…"):
         snapshot=snapshot,
         metrics=metrics,
         city=city,
-        sensitivity=sensitivity,
-        has_purifier=has_purifier,
-        commute_mode=commute_mode,
-        commute_km=commute_km,
-        language=language,
+        sensitivity=active_sensitivity,
+        has_purifier=active_has_purifier,
+        commute_mode=active_commute_mode,
+        commute_km=active_commute_km,
+        language=active_language,
     )
 
 st.markdown(advice)
+
+st.markdown("#### 💾 Export Your Action Plan")
+slug_city = _slugify_filename(city)
+report_md = _build_report_markdown(
+    city=city,
+    snapshot=snapshot,
+    metrics=metrics,
+    sensitivity=active_sensitivity,
+    has_purifier=active_has_purifier,
+    commute_mode=active_commute_mode,
+    commute_km=active_commute_km,
+    language=active_language,
+    advice=advice,
+)
+report_txt = _build_report_text(report_md)
+
+dl_col1, dl_col2, _ = st.columns([1.35, 1.35, 2.3])
+with dl_col1:
+    st.download_button(
+        label="⬇️ Download Plan (.md)",
+        data=report_md,
+        file_name=f"{slug_city}_air_quality_plan.md",
+        mime="text/markdown",
+        use_container_width=True,
+        help="Download the full metrics and AI sustainability plan as Markdown.",
+    )
+with dl_col2:
+    st.download_button(
+        label="📄 Download Report (.txt)",
+        data=report_txt,
+        file_name=f"{slug_city}_air_quality_plan.txt",
+        mime="text/plain",
+        use_container_width=True,
+        help="Download a plain-text version of your plan.",
+    )
 
 # ---------------------------------------------------------------------------
 # Footer
