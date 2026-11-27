@@ -31,6 +31,13 @@ from urban_air_assistant.air_quality import (
     prepare_hourly_pm25_chart_data,
     sanitize_city_name,
 )
+from urban_air_assistant.tour_overlay import register_tour_overlay
+from urban_air_assistant.tour_state import (
+    close_tour_state,
+    next_tour_step,
+    open_tour_state,
+    prev_tour_step,
+)
 
 # ---------------------------------------------------------------------------
 # Page config — must be first Streamlit call
@@ -42,6 +49,8 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+_TOUR_OVERLAY = register_tour_overlay()
 
 # ---------------------------------------------------------------------------
 # Custom CSS — high-contrast, accessible
@@ -138,6 +147,44 @@ _PRESETS: dict[str, dict[str, object]] = {
     },
 }
 
+_TOUR_STEPS = (
+    (
+        "Choose a city and household profile",
+        "Enter a city in the sidebar or choose a quick profile. Your location and household "
+        "choices shape the air-quality advice and commute comparison.",
+    ),
+    (
+        "Review pollutants and the hourly trend",
+        "See PM2.5, PM10, NO₂, ozone, and the 24-hour PM2.5 trend. The chart expands while "
+        "this step is active.",
+    ),
+    (
+        "Compare commute emissions",
+        "Compare estimated monthly CO₂ across transport modes using your selected one-way distance. "
+        "The comparison opens while this step is active.",
+    ),
+    (
+        "Review your plan and export it",
+        "Your household-specific plan appears here, with Markdown and plain-text downloads below. "
+        "Offline guidance is available if Gemini cannot be reached.",
+    ),
+)
+
+_TOUR_TARGET_KEYS = {
+    "location": (
+        "city_input",
+        "preset_delhi",
+        "preset_bengaluru",
+        "preset_mumbai",
+    ),
+    "air_quality": ("tour_target_pollutants", "tour_target_hourly_chart"),
+    "air_quality_placeholder": ("tour_placeholder_air_quality",),
+    "commute": ("tour_target_commute",),
+    "commute_placeholder": ("tour_placeholder_commute",),
+    "plan": ("tour_target_plan", "download_plan_md", "download_plan_txt"),
+    "plan_placeholder": ("tour_placeholder_plan",),
+}
+
 
 def _init_session_state() -> None:
     defaults: dict[str, object] = {
@@ -148,6 +195,8 @@ def _init_session_state() -> None:
         "commute_km": 10.0,
         "language": SUPPORTED_LANGUAGES[0],
         "has_analyzed": False,
+        "show_tour": False,
+        "tour_step": 0,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -161,6 +210,82 @@ def _apply_preset(preset_key: str) -> None:
     for key, val in preset.items():
         st.session_state[key] = val
     st.session_state["has_analyzed"] = True
+
+
+def _open_tour() -> None:
+    st.session_state["show_tour"], st.session_state["tour_step"] = open_tour_state()
+
+
+def _close_tour() -> None:
+    st.session_state["show_tour"], st.session_state["tour_step"] = close_tour_state()
+
+
+def _render_tour_placeholder(step: int) -> None:
+    placeholders = {
+        1: (
+            "tour_placeholder_air_quality",
+            "## 📊 Pollutant metrics and 24-hour trend",
+            "Analyse your profile to load real pollutant readings and hourly PM2.5 data here.",
+        ),
+        2: (
+            "tour_placeholder_commute",
+            "## 🚆 Commute CO₂ comparison",
+            "Analyse your profile to compare estimated monthly emissions across commute modes.",
+        ),
+        3: (
+            "tour_placeholder_plan",
+            "## 🤖 Personalised plan and reports",
+            "Analyse your profile to generate household-specific guidance and report downloads.",
+        ),
+    }
+    key, heading, description = placeholders[step]
+    with st.container(key=key):
+        st.markdown(heading)
+        st.caption(description)
+
+
+def _render_tour_overlay(has_analyzed: bool) -> None:
+    step = min(max(int(st.session_state["tour_step"]), 0), len(_TOUR_STEPS) - 1)
+    if step == 0:
+        target_keys = _TOUR_TARGET_KEYS["location"]
+    elif step == 1:
+        target_keys = _TOUR_TARGET_KEYS[
+            "air_quality" if has_analyzed else "air_quality_placeholder"
+        ]
+    elif step == 2:
+        target_keys = _TOUR_TARGET_KEYS["commute" if has_analyzed else "commute_placeholder"]
+    else:
+        target_keys = _TOUR_TARGET_KEYS["plan" if has_analyzed else "plan_placeholder"]
+
+    title, description = _TOUR_STEPS[step]
+    result = _TOUR_OVERLAY(
+        key="tour_overlay",
+        data={
+            "open": bool(st.session_state["show_tour"]),
+            "step": step,
+            "totalSteps": len(_TOUR_STEPS),
+            "title": title,
+            "description": description,
+            "targetSelectors": [f".st-key-{key}" for key in target_keys],
+        },
+        width="stretch",
+        height=0,
+        on_action_change=lambda: None,
+    )
+
+    action = result.action
+    if action == "next":
+        if step == len(_TOUR_STEPS) - 1:
+            _close_tour()
+        else:
+            st.session_state["tour_step"] = next_tour_step(step, len(_TOUR_STEPS))
+    elif action == "back":
+        st.session_state["tour_step"] = prev_tour_step(step, len(_TOUR_STEPS))
+    elif action in {"skip", "close"}:
+        _close_tour()
+    else:
+        return
+    st.rerun()
 
 
 _init_session_state()
@@ -366,6 +491,7 @@ with st.sidebar.form("profile_form", clear_on_submit=False):
 
     submitted = st.form_submit_button(
         "🔍 Analyse Air Quality",
+        key="submit_profile",
         width="stretch",
         type="primary",
     )
@@ -383,12 +509,25 @@ st.markdown(
     "and an AI-generated sustainability plan — tailored to your household."
 )
 
+st.button(
+    "Take a quick tour",
+    key="open_tour_button",
+    icon=":material/tour:",
+    on_click=_open_tour,
+    width="content",
+)
+
+tour_open = bool(st.session_state["show_tour"])
+tour_step = int(st.session_state["tour_step"])
+_render_tour_overlay(bool(st.session_state["has_analyzed"]))
+
 # Quick scenario presets for fast exploration / demoing
 st.caption("⚡ Quick sample profiles:")
 p_col1, p_col2, p_col3 = st.columns(3)
 with p_col1:
     st.button(
         "🚨 Delhi · Petrol Car (15 km)",
+        key="preset_delhi",
         width="stretch",
         on_click=_apply_preset,
         args=("delhi_severe",),
@@ -396,6 +535,7 @@ with p_col1:
 with p_col2:
     st.button(
         "🌿 Bengaluru · Asthma + Purifier",
+        key="preset_bengaluru",
         width="stretch",
         on_click=_apply_preset,
         args=("bengaluru_clean",),
@@ -403,6 +543,7 @@ with p_col2:
 with p_col3:
     st.button(
         "🇮🇳 Mumbai · Bus (Hindi)",
+        key="preset_mumbai",
         width="stretch",
         on_click=_apply_preset,
         args=("mumbai_moderate",),
@@ -414,6 +555,9 @@ if not st.session_state["has_analyzed"]:
         "**Analyse Air Quality** — or pick a quick sample profile above to get started.",
         icon="ℹ️",
     )
+    if tour_open:
+        for placeholder_step in (1, 2, 3):
+            _render_tour_placeholder(placeholder_step)
     st.stop()
 
 active_city_input = str(st.session_state["city_input"])
@@ -466,32 +610,33 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-col1, col2, col3, col4 = st.columns(4)
+with st.container(key="tour_target_pollutants"):
+    col1, col2, col3, col4 = st.columns(4)
 
-with col1:
-    pm25_display = f"{snapshot.pm25:.1f}" if snapshot.pm25 is not None else "Unavailable"
-    st.markdown(
-        f'<div class="metric-card"><h4>PM2.5 (µg/m³)</h4><p>{pm25_display}</p></div>',
-        unsafe_allow_html=True,
-    )
-with col2:
-    pm10_display = f"{snapshot.pm10:.1f}" if snapshot.pm10 is not None else "Unavailable"
-    st.markdown(
-        f'<div class="metric-card"><h4>PM10 (µg/m³)</h4><p>{pm10_display}</p></div>',
-        unsafe_allow_html=True,
-    )
-with col3:
-    no2_display = f"{snapshot.no2:.1f}" if snapshot.no2 is not None else "Unavailable"
-    st.markdown(
-        f'<div class="metric-card"><h4>NO₂ (µg/m³)</h4><p>{no2_display}</p></div>',
-        unsafe_allow_html=True,
-    )
-with col4:
-    ozone_display = f"{snapshot.ozone:.1f}" if snapshot.ozone is not None else "Unavailable"
-    st.markdown(
-        f'<div class="metric-card"><h4>Ozone (µg/m³)</h4><p>{ozone_display}</p></div>',
-        unsafe_allow_html=True,
-    )
+    with col1:
+        pm25_display = f"{snapshot.pm25:.1f}" if snapshot.pm25 is not None else "Unavailable"
+        st.markdown(
+            f'<div class="metric-card"><h4>PM2.5 (µg/m³)</h4><p>{pm25_display}</p></div>',
+            unsafe_allow_html=True,
+        )
+    with col2:
+        pm10_display = f"{snapshot.pm10:.1f}" if snapshot.pm10 is not None else "Unavailable"
+        st.markdown(
+            f'<div class="metric-card"><h4>PM10 (µg/m³)</h4><p>{pm10_display}</p></div>',
+            unsafe_allow_html=True,
+        )
+    with col3:
+        no2_display = f"{snapshot.no2:.1f}" if snapshot.no2 is not None else "Unavailable"
+        st.markdown(
+            f'<div class="metric-card"><h4>NO₂ (µg/m³)</h4><p>{no2_display}</p></div>',
+            unsafe_allow_html=True,
+        )
+    with col4:
+        ozone_display = f"{snapshot.ozone:.1f}" if snapshot.ozone is not None else "Unavailable"
+        st.markdown(
+            f'<div class="metric-card"><h4>Ozone (µg/m³)</h4><p>{ozone_display}</p></div>',
+            unsafe_allow_html=True,
+        )
 
 col_a, col_b = st.columns(2)
 with col_a:
@@ -514,7 +659,13 @@ with col_b:
 # 24-hour PM2.5 trend
 # ---------------------------------------------------------------------------
 
-with st.expander("🕒 24-Hour PM2.5 Trend"):
+with (
+    st.container(key="tour_target_hourly_chart"),
+    st.expander(
+        "🕒 24-Hour PM2.5 Trend",
+        expanded=tour_open and tour_step == 1,
+    ),
+):
     chart_data = prepare_hourly_pm25_chart_data(snapshot)
     if chart_data is not None:
         hourly_df = pd.DataFrame(chart_data)
@@ -532,7 +683,6 @@ with st.expander("🕒 24-Hour PM2.5 Trend"):
         )
     else:
         st.caption("Hourly PM2.5 data is unavailable for this location.")
-
 # ---------------------------------------------------------------------------
 # Section 2 — Impact Metrics
 # ---------------------------------------------------------------------------
@@ -584,8 +734,12 @@ else:
         icon="💡",
     )
 
-with st.expander(
-    f"🚆 Compare Monthly CO₂ Across Commute Modes ({active_commute_km:.1f} km one-way)"
+with (
+    st.container(key="tour_target_commute"),
+    st.expander(
+        f"🚆 Compare Monthly CO₂ Across Commute Modes ({active_commute_km:.1f} km one-way)",
+        expanded=tour_open and tour_step == 2,
+    ),
 ):
     comparison_df = _build_commute_comparison(
         snapshot=snapshot,
@@ -593,17 +747,17 @@ with st.expander(
         commute_km=active_commute_km,
     )
     st.dataframe(comparison_df, width="stretch", hide_index=True)
-
 # ---------------------------------------------------------------------------
 # Section 3 — AI-Generated Plan & Export
 # ---------------------------------------------------------------------------
 
 st.markdown("---")
-st.markdown("## 🤖 Your Personalised Sustainability Plan")
-st.caption(
-    f"Generated for: **{city}** | Sensitivity: **{active_sensitivity}** | "
-    f"Language: **{active_language}** | Commute: **{active_commute_mode}** ({active_commute_km:.0f} km)"
-)
+with st.container(key="tour_target_plan"):
+    st.markdown("## 🤖 Your Personalised Sustainability Plan")
+    st.caption(
+        f"Generated for: **{city}** | Sensitivity: **{active_sensitivity}** | "
+        f"Language: **{active_language}** | Commute: **{active_commute_mode}** ({active_commute_km:.0f} km)"
+    )
 
 if snapshot.aqi is None:
     st.warning(
@@ -651,6 +805,7 @@ dl_col1, dl_col2, _ = st.columns([1.35, 1.35, 2.3])
 with dl_col1:
     st.download_button(
         label="⬇️ Download Plan (.md)",
+        key="download_plan_md",
         data=report_md,
         file_name=f"{slug_city}_air_quality_plan.md",
         mime="text/markdown",
@@ -660,6 +815,7 @@ with dl_col1:
 with dl_col2:
     st.download_button(
         label="📄 Download Report (.txt)",
+        key="download_plan_txt",
         data=report_txt,
         file_name=f"{slug_city}_air_quality_plan.txt",
         mime="text/plain",

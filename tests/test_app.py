@@ -37,6 +37,12 @@ from urban_air_assistant.air_quality import (
     prepare_hourly_pm25_chart_data,
     sanitize_city_name,
 )
+from urban_air_assistant.tour_state import (
+    close_tour_state,
+    next_tour_step,
+    open_tour_state,
+    prev_tour_step,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -206,14 +212,41 @@ class TestGetAqiCategory:
         assert emoji == "⛔"
 
 
+class TestTourState:
+    def test_next_tour_step_advances_and_clamps(self):
+        assert next_tour_step(0, 4) == 1
+        assert next_tour_step(3, 4) == 3
+        assert next_tour_step(-2, 4) == 0
+        assert next_tour_step(8, 4) == 3
+
+    def test_previous_tour_step_goes_back_and_clamps(self):
+        assert prev_tour_step(2, 4) == 1
+        assert prev_tour_step(0, 4) == 0
+        assert prev_tour_step(-2, 4) == 0
+        assert prev_tour_step(8, 4) == 3
+
+    @pytest.mark.parametrize("total_steps", [0, -1])
+    def test_tour_navigation_handles_non_positive_step_count(self, total_steps):
+        assert next_tour_step(1, total_steps) == 0
+        assert prev_tour_step(1, total_steps) == 0
+
+    def test_open_close_and_reopen_tour_state(self):
+        assert open_tour_state() == (True, 0)
+        assert close_tour_state() == (False, 0)
+        assert open_tour_state() == (True, 0)
+
+
 class TestCpcbOverallAqi:
     def test_maximum_pollutant_sub_index(self):
-        assert calculate_cpcb_overall_aqi(
-            pm25=72.5,
-            pm10=300.0,
-            no2=35.0,
-            ozone=80.0,
-        ) == 250
+        assert (
+            calculate_cpcb_overall_aqi(
+                pm25=72.5,
+                pm10=300.0,
+                no2=35.0,
+                ozone=80.0,
+            )
+            == 250
+        )
 
     def test_missing_pollutants_are_ignored(self):
         assert calculate_cpcb_overall_aqi(pm25=None, pm10=None, no2=35.0, ozone=None) == 44
@@ -340,9 +373,7 @@ class TestCalculateImpactMetrics:
 # 4. fetch_city_air_quality — mocked
 # ===========================================================================
 
-_MOCK_GEOCODE = {
-    "results": [{"latitude": 28.6448, "longitude": 77.2167}]
-}
+_MOCK_GEOCODE = {"results": [{"latitude": 28.6448, "longitude": 77.2167}]}
 
 _MOCK_AIR_QUALITY = {
     "current": {
@@ -354,9 +385,32 @@ _MOCK_AIR_QUALITY = {
     },
     "hourly": {
         "time": [f"2026-11-27T{hour:02d}:00" for hour in range(24)],
-        "pm2_5": [60.0, 55.0, 50.0, 48.0, 46.0, 44.0, 43.0, 45.0,
-                  70.0, 90.0, 100.0, 95.0, 90.0, 88.0, 85.0, 83.0,
-                  80.0, 75.0, 72.0, 68.0, 65.0, 62.0, 60.0, 58.0],
+        "pm2_5": [
+            60.0,
+            55.0,
+            50.0,
+            48.0,
+            46.0,
+            44.0,
+            43.0,
+            45.0,
+            70.0,
+            90.0,
+            100.0,
+            95.0,
+            90.0,
+            88.0,
+            85.0,
+            83.0,
+            80.0,
+            75.0,
+            72.0,
+            68.0,
+            65.0,
+            62.0,
+            60.0,
+            58.0,
+        ],
     },
 }
 
@@ -402,7 +456,12 @@ class TestFetchCityAirQuality:
         assert snapshot.ozone == pytest.approx(80.0)
         assert snapshot.aqi > 0
         assert snapshot.aqi_category in {
-            "Good", "Satisfactory", "Moderate", "Poor", "Very Poor", "Severe"
+            "Good",
+            "Satisfactory",
+            "Moderate",
+            "Poor",
+            "Very Poor",
+            "Severe",
         }
         assert snapshot.hourly_times == [f"{hour:02d}:00" for hour in range(24)]
         assert snapshot.hourly_pm25 is not None
@@ -526,10 +585,11 @@ class TestHourlyPm25Parsing:
         [
             {},
             {"time": [], "pm2_5": []},
-            {"time": [f"2026-11-27T{hour:02d}:00" for hour in range(23)],
-             "pm2_5": [float(hour) for hour in range(23)]},
-            {"time": [f"2026-11-27T{hour:02d}:00" for hour in range(24)],
-             "pm2_5": ["bad"] * 24},
+            {
+                "time": [f"2026-11-27T{hour:02d}:00" for hour in range(23)],
+                "pm2_5": [float(hour) for hour in range(23)],
+            },
+            {"time": [f"2026-11-27T{hour:02d}:00" for hour in range(24)], "pm2_5": ["bad"] * 24},
         ],
     )
     def test_missing_empty_or_malformed_hourly_data_returns_none(self, hourly):
@@ -553,9 +613,7 @@ class TestHourlyPm25Parsing:
         assert prepare_hourly_pm25_chart_data(sample_snapshot) is None
 
     @pytest.mark.parametrize("invalid", [float("nan"), float("inf"), True])
-    def test_chart_preparation_rejects_non_finite_or_boolean_values(
-        self, sample_snapshot, invalid
-    ):
+    def test_chart_preparation_rejects_non_finite_or_boolean_values(self, sample_snapshot, invalid):
         sample_snapshot.hourly_times = [f"{hour:02d}:00" for hour in range(24)]
         sample_snapshot.hourly_pm25 = [10.0] * 23 + [invalid]
         assert prepare_hourly_pm25_chart_data(sample_snapshot) is None
@@ -627,9 +685,7 @@ class TestGetAiAdvice:
             )
 
     @patch("urban_air_assistant.ai_advisor._load_api_key", return_value=None)
-    def test_fallback_when_no_api_key(
-        self, _mock_key, sample_snapshot, sample_metrics
-    ):
+    def test_fallback_when_no_api_key(self, _mock_key, sample_snapshot, sample_metrics):
         """No API key → deterministic fallback text returned, no crash."""
         result = get_ai_advice(sample_snapshot, sample_metrics, city="Delhi")
         assert "AI Advisor Offline" in result
@@ -637,9 +693,7 @@ class TestGetAiAdvice:
         assert "Indoor Air Quality Hacks" in result
 
     @patch("urban_air_assistant.ai_advisor._load_api_key", return_value="fake-key")
-    def test_fallback_on_api_exception(
-        self, _mock_key, sample_snapshot, sample_metrics
-    ):
+    def test_fallback_on_api_exception(self, _mock_key, sample_snapshot, sample_metrics):
         """API exception → graceful fallback, no crash."""
         # Patch the genai module that get_ai_advice imports at call time
         mock_genai_module = MagicMock()
@@ -648,6 +702,7 @@ class TestGetAiAdvice:
         mock_genai_module.Client.return_value = mock_client
 
         import sys
+
         fake_google = MagicMock()
         fake_google.genai = mock_genai_module
         with patch.dict(sys.modules, {"google": fake_google, "google.genai": mock_genai_module}):
@@ -746,5 +801,3 @@ class TestGetAiAdvice:
                 commute_km=-5.0,
             )
         assert isinstance(result, str)
-
-
