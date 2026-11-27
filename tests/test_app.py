@@ -11,10 +11,14 @@ Coverage
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from streamlit.testing.v1 import AppTest
 
+import urban_air_assistant.ai_advisor as ai_advisor_module
+import urban_air_assistant.air_quality as air_quality_module
 from urban_air_assistant.ai_advisor import (
     _append_safety_notice,
     _build_fallback,
@@ -36,6 +40,12 @@ from urban_air_assistant.air_quality import (
     get_aqi_category,
     prepare_hourly_pm25_chart_data,
     sanitize_city_name,
+)
+from urban_air_assistant.saved_places import (
+    MAX_SAVED_PLACES,
+    parse_saved_places,
+    remove_place,
+    save_place,
 )
 from urban_air_assistant.tour_state import (
     close_tour_state,
@@ -234,6 +244,71 @@ class TestTourState:
         assert open_tour_state() == (True, 0)
         assert close_tour_state() == (False, 0)
         assert open_tour_state() == (True, 0)
+
+
+class TestSavedPlaces:
+    def test_parse_saved_places_deduplicates_city_names(self):
+        places = parse_saved_places(
+            '[{"city":"Bengaluru","label":"Home"},{"city":" bengaluru ","label":"Work"}]'
+        )
+        assert places == [{"city": "Bengaluru", "label": "Home"}]
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "not-json",
+            "{}",
+            '[{"city":"Delhi","label":"Invalid"}]',
+            '[{"city":"123","label":"Home"}]',
+        ],
+    )
+    def test_parse_saved_places_rejects_malformed_data(self, raw):
+        with pytest.raises(ValueError):
+            parse_saved_places(raw)
+
+    def test_save_place_updates_existing_city_without_duplicates(self):
+        places = save_place([], "Bengaluru", "Home")
+        places = save_place(places, " bengaluru ", "Work")
+        assert places == [{"city": "Bengaluru", "label": "Work"}]
+
+    def test_save_place_caps_new_entries_but_allows_updates(self):
+        places = []
+        for city in ("Place Alpha", "Place Bravo", "Place Charlie", "Place Delta", "Place Echo"):
+            places = save_place(places, city, "Other")
+        assert len(places) == MAX_SAVED_PLACES
+        assert save_place(places, "Place Alpha", "Home")[0]["label"] == "Home"
+        with pytest.raises(ValueError, match="up to"):
+            save_place(places, "Place Foxtrot", "Home")
+
+    def test_remove_place_uses_case_insensitive_city_match(self):
+        places = save_place([], "Bengaluru", "Home")
+        assert remove_place(places, "bengaluru") == []
+
+    def test_clicking_saved_place_fetches_air_quality(self, monkeypatch, sample_snapshot):
+        fetched_cities = []
+        monkeypatch.setattr(
+            air_quality_module,
+            "fetch_city_air_quality",
+            lambda city: fetched_cities.append(city) or sample_snapshot,
+        )
+        monkeypatch.setattr(
+            ai_advisor_module,
+            "get_ai_advice",
+            lambda **kwargs: "Test plan",
+        )
+
+        app = AppTest.from_file(Path(__file__).parents[1] / "app.py", default_timeout=20)
+        app.session_state["saved_places"] = [{"city": "Bengaluru", "label": "Home"}]
+        app.session_state["saved_places_loaded"] = True
+        app.session_state["city_input"] = "Delhi"
+        app.run()
+        app.button(key="select_saved_place_0").click().run()
+
+        assert not app.exception
+        assert app.session_state["city_input"] == "Bengaluru"
+        assert app.session_state["has_analyzed"] is True
+        assert app.session_state["saved_places_message"] == ""
+        assert fetched_cities == ["Bengaluru"]
 
 
 class TestCpcbOverallAqi:

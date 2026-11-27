@@ -11,6 +11,7 @@ Accessibility notes
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 
@@ -31,6 +32,15 @@ from urban_air_assistant.air_quality import (
     prepare_hourly_pm25_chart_data,
     sanitize_city_name,
 )
+from urban_air_assistant.saved_places import (
+    MAX_SAVED_PLACES,
+    PLACE_LABELS,
+    SavedPlace,
+    parse_saved_places,
+    remove_place,
+    save_place,
+)
+from urban_air_assistant.saved_places_store import register_saved_places_store
 from urban_air_assistant.tour_overlay import register_tour_overlay
 from urban_air_assistant.tour_state import (
     close_tour_state,
@@ -51,6 +61,7 @@ st.set_page_config(
 )
 
 _TOUR_OVERLAY = register_tour_overlay()
+_SAVED_PLACES_STORE = register_saved_places_store()
 
 # ---------------------------------------------------------------------------
 # Custom CSS — high-contrast, accessible
@@ -197,6 +208,11 @@ def _init_session_state() -> None:
         "has_analyzed": False,
         "show_tour": False,
         "tour_step": 0,
+        "saved_places": [],
+        "saved_places_loaded": False,
+        "saved_places_storage_error": "",
+        "saved_places_message": "",
+        "saved_places_message_kind": "info",
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -218,6 +234,147 @@ def _open_tour() -> None:
 
 def _close_tour() -> None:
     st.session_state["show_tour"], st.session_state["tour_step"] = close_tour_state()
+
+
+def _sync_saved_places() -> None:
+    places = st.session_state["saved_places"]
+    result = _SAVED_PLACES_STORE(
+        key="saved_places_storage",
+        data={
+            "placesJson": json.dumps(places, ensure_ascii=False, separators=(",", ":")),
+        },
+        width="stretch",
+        height=0,
+        on_saved_places_json_change=lambda: None,
+        on_storage_error_change=lambda: None,
+    )
+
+    storage_error = result.storage_error
+    if storage_error is not None:
+        st.session_state["saved_places_storage_error"] = str(storage_error)
+
+    if st.session_state["saved_places_loaded"]:
+        return
+
+    raw_places = result.saved_places_json
+    if raw_places is not None:
+        try:
+            places = parse_saved_places(raw_places)
+        except ValueError as exc:
+            places = []
+            st.session_state["saved_places_storage_error"] = str(exc)
+        st.session_state["saved_places"] = places
+        st.session_state["saved_places_loaded"] = True
+        if places and not st.session_state["has_analyzed"]:
+            home_place = next(
+                (place for place in places if place["label"] == "Home"),
+                places[0],
+            )
+            st.session_state["city_input"] = home_place["city"]
+    elif storage_error:
+        st.session_state["saved_places_loaded"] = True
+
+
+def _select_saved_place(city: str) -> None:
+    st.session_state["city_input"] = city
+    st.session_state["has_analyzed"] = True
+    st.session_state["saved_places_message"] = ""
+    st.session_state["saved_places_message_kind"] = "info"
+
+
+def _save_current_place(city: str, label: str) -> None:
+    try:
+        st.session_state["saved_places"] = save_place(
+            st.session_state["saved_places"],
+            city,
+            label,
+        )
+    except ValueError as exc:
+        st.session_state["saved_places_message"] = str(exc)
+        st.session_state["saved_places_message_kind"] = "error"
+        return
+    st.session_state["saved_places_message"] = f"Saved {city} as {label} on this device."
+    st.session_state["saved_places_message_kind"] = "success"
+
+
+def _remove_saved_place(city: str) -> None:
+    st.session_state["saved_places"] = remove_place(st.session_state["saved_places"], city)
+    st.session_state["saved_places_message"] = f"Removed {city} from saved places."
+    st.session_state["saved_places_message_kind"] = "info"
+
+
+def _render_saved_places() -> None:
+    if not st.session_state["saved_places_loaded"]:
+        return
+
+    storage_error = st.session_state["saved_places_storage_error"]
+    if storage_error:
+        st.warning(
+            f"{storage_error} Saved places are only available for this browser and device.",
+            icon="⚠️",
+        )
+
+    message = st.session_state["saved_places_message"]
+    if message:
+        message_kind = st.session_state["saved_places_message_kind"]
+        if message_kind == "success":
+            st.success(message)
+        elif message_kind == "error":
+            st.error(message)
+        else:
+            st.info(message)
+
+    places: list[SavedPlace] = st.session_state["saved_places"]
+    if not places:
+        return
+
+    st.markdown("#### 📍 Your places")
+    st.caption("Saved on this device. Choose a place to fetch results using your current profile.")
+    for index, place in enumerate(places):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.button(
+                f"{place['label']} · {place['city']}",
+                key=f"select_saved_place_{index}",
+                on_click=_select_saved_place,
+                args=(place["city"],),
+                width="content",
+            )
+            st.button(
+                "Remove",
+                key=f"remove_saved_place_{index}",
+                on_click=_remove_saved_place,
+                args=(place["city"],),
+                width="content",
+            )
+
+
+def _render_save_place_prompt(city: str) -> None:
+    places: list[SavedPlace] = st.session_state["saved_places"]
+    existing = next(
+        (place for place in places if place["city"].casefold() == city.casefold()),
+        None,
+    )
+    popover_label = f"☆ Save {city}" if existing is None else f"✎ Saved as {existing['label']}"
+    with st.popover(popover_label, width="content"):
+        st.caption("Keep this place handy on this device. No account or GPS is used.")
+        label = st.selectbox(
+            "Save as",
+            options=PLACE_LABELS,
+            index=PLACE_LABELS.index(existing["label"]) if existing else 0,
+            key="saved_place_label",
+        )
+        at_capacity = len(places) >= MAX_SAVED_PLACES and existing is None
+        if at_capacity:
+            st.caption(f"Remove a place before saving another (limit: {MAX_SAVED_PLACES}).")
+        st.button(
+            "Save place",
+            key="save_current_place",
+            on_click=_save_current_place,
+            args=(city, label),
+            disabled=at_capacity,
+            type="primary",
+            width="stretch",
+        )
 
 
 def _render_tour_placeholder(step: int) -> None:
@@ -289,6 +446,7 @@ def _render_tour_overlay(has_analyzed: bool) -> None:
 
 
 _init_session_state()
+_sync_saved_places()
 
 # ---------------------------------------------------------------------------
 # Cached API call & report helpers
@@ -516,6 +674,7 @@ st.button(
     on_click=_open_tour,
     width="content",
 )
+_render_saved_places()
 
 tour_open = bool(st.session_state["show_tour"])
 tour_step = int(st.session_state["tour_step"])
@@ -605,6 +764,7 @@ metrics = calculate_impact_metrics(
 # ---------------------------------------------------------------------------
 
 st.markdown("## 📊 Live Air Quality — " + city)
+_render_save_place_prompt(city)
 st.markdown(
     _aqi_badge(snapshot.aqi_category, snapshot.aqi, snapshot.aqi_emoji),
     unsafe_allow_html=True,

@@ -17,6 +17,7 @@ Urban Air Quality Assistant helps residents of Indian cities make informed, data
 - Computes **deterministic impact metrics**: CO₂ emissions from your commute, potential savings, cigarette-equivalent PM2.5 exposure, and indoor improvement with an air purifier.
 - Generates a **personalised sustainability plan** in English, Hindi, or Telugu using Google Gemini AI.
 - Provides a **clean deterministic fallback** when the AI API is unavailable — the app never crashes.
+- Lets users save up to five **Home, Work, or Other places** in browser storage for quicker future checks; no account or GPS is required.
 
 ---
 
@@ -42,6 +43,8 @@ graph TD
 |------|---------|
 | `src/urban_air_assistant/air_quality.py` | CPCB AQI calc, Open-Meteo API, impact metrics |
 | `src/urban_air_assistant/ai_advisor.py` | Gemini client, prompt builder, fallback |
+| `src/urban_air_assistant/saved_places.py` | Validation and management for saved places |
+| `src/urban_air_assistant/saved_places_store.py` | Device-local browser storage component |
 | `app.py` | Streamlit UI — accessible, responsive |
 | `tests/test_app.py` | pytest suite — 40+ unit tests |
 
