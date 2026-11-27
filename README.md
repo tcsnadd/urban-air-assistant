@@ -31,7 +31,7 @@ graph TD
     E --> F[calculate_cpcb_pm25_aqi<br/>CPCB Breakpoints]
     E --> G[calculate_impact_metrics<br/>CO₂ · Health Risk · Purifier]
     F & G --> H[get_ai_advice<br/>ai_advisor.py]
-    H -->|API key present| I[Google Gemini API<br/>gemini-2.5-flash-lite]
+    H -->|API key present| I[Google Gemini API<br/>gemini-3.5-flash-lite]
     H -->|API key missing/error| J[Deterministic Fallback<br/>Template Response]
     I & J --> A
 ```
@@ -52,7 +52,7 @@ graph TD
 The AI prompt follows a **structured output + grounded numbers** strategy:
 
 1. **System context** — Establishes the advisor as an expert in Indian urban air quality.
-2. **Live data block** — Embeds the exact AQI, pollutant values, and best ventilation window so the model's response is grounded in real numbers.
+2. **Live data block** — Embeds the exact AQI, pollutant values, and relative lowest-PM2.5 period so the model's response is grounded in real numbers. This period is not a safety determination or ventilation recommendation.
 3. **Household profile block** — Sensitivity group, purifier status, commute mode/distance.
 4. **Calculated metrics block** — Daily/monthly CO₂, potential savings, health risk label — so the model explains *your specific numbers*, not generic advice.
 5. **Strict section mandate** — Forces four labelled sections (Daily Routine, Indoor Hacks, Sustainable Alternatives, Impact Explanation) for consistent, scannable output.
@@ -74,7 +74,7 @@ The AI prompt follows a **structured output + grounded numbers** strategy:
 ### 1. Clone & install
 
 ```bash
-git clone https://github.com/your-username/urban-air-assistant.git
+git clone https://github.com/tcsnadd/urban-air-assistant.git
 cd urban-air-assistant
 
 # Install all dependencies (including dev group)
@@ -148,7 +148,7 @@ Expected output: `All checks passed.`
 2. Go to [share.streamlit.io](https://share.streamlit.io/) → **New app**.
 
 3. Set:
-   - **Repository**: `your-username/urban-air-assistant`
+   - **Repository**: `tcsnadd/urban-air-assistant`
    - **Branch**: `main`
    - **Main file path**: `app.py`
 

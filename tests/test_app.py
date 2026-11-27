@@ -16,7 +16,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from urban_air_assistant.ai_advisor import (
+    _append_safety_notice,
     _build_fallback,
+    _build_prompt,
     _sanitize_enum,
     _sanitize_short_text,
     get_ai_advice,
@@ -24,10 +26,15 @@ from urban_air_assistant.ai_advisor import (
 from urban_air_assistant.air_quality import (
     AirQualitySnapshot,
     ImpactMetrics,
+    _find_best_ventilation_window,
+    _geocode_city,
+    _parse_hourly_pm25,
+    calculate_cpcb_overall_aqi,
     calculate_cpcb_pm25_aqi,
     calculate_impact_metrics,
     fetch_city_air_quality,
     get_aqi_category,
+    prepare_hourly_pm25_chart_data,
     sanitize_city_name,
 )
 
@@ -152,6 +159,19 @@ class TestCalculateCpcbPm25Aqi:
     def test_severe_upper(self):
         assert calculate_cpcb_pm25_aqi(500.0) == 500
 
+    @pytest.mark.parametrize(
+        ("concentration", "expected"),
+        [
+            (30.05, 51),
+            (60.05, 101),
+            (90.05, 201),
+            (120.05, 301),
+            (250.05, 401),
+        ],
+    )
+    def test_boundary_gap_values(self, concentration, expected):
+        assert abs(calculate_cpcb_pm25_aqi(concentration) - expected) <= 1
+
 
 class TestGetAqiCategory:
     def test_good(self):
@@ -184,6 +204,22 @@ class TestGetAqiCategory:
         label, emoji = get_aqi_category(999)
         assert label == "Severe"
         assert emoji == "⛔"
+
+
+class TestCpcbOverallAqi:
+    def test_maximum_pollutant_sub_index(self):
+        assert calculate_cpcb_overall_aqi(
+            pm25=72.5,
+            pm10=300.0,
+            no2=35.0,
+            ozone=80.0,
+        ) == 250
+
+    def test_missing_pollutants_are_ignored(self):
+        assert calculate_cpcb_overall_aqi(pm25=None, pm10=None, no2=35.0, ozone=None) == 44
+
+    def test_no_available_pollutants_returns_none(self):
+        assert calculate_cpcb_overall_aqi() is None
 
 
 # ===========================================================================
@@ -317,6 +353,7 @@ _MOCK_AIR_QUALITY = {
         "european_aqi": 90,
     },
     "hourly": {
+        "time": [f"2026-11-27T{hour:02d}:00" for hour in range(24)],
         "pm2_5": [60.0, 55.0, 50.0, 48.0, 46.0, 44.0, 43.0, 45.0,
                   70.0, 90.0, 100.0, 95.0, 90.0, 88.0, 85.0, 83.0,
                   80.0, 75.0, 72.0, 68.0, 65.0, 62.0, 60.0, 58.0],
@@ -325,6 +362,24 @@ _MOCK_AIR_QUALITY = {
 
 
 class TestFetchCityAirQuality:
+    @patch("urban_air_assistant.air_quality.requests.get")
+    def test_geocoding_prioritizes_india_result(self, mock_get: MagicMock):
+        geo_resp = MagicMock()
+        geo_resp.raise_for_status.return_value = None
+        geo_resp.json.return_value = {
+            "results": [
+                {"latitude": 51.5, "longitude": -0.1, "country_code": "GB"},
+                {"latitude": 28.6, "longitude": 77.2, "country_code": "IN"},
+            ]
+        }
+        mock_get.return_value = geo_resp
+
+        lat, lon = _geocode_city("Delhi")
+
+        assert (lat, lon) == (28.6, 77.2)
+        params = mock_get.call_args.kwargs["params"]
+        assert params["countryCode"] == "IN"
+
     @patch("urban_air_assistant.air_quality.requests.get")
     def test_success(self, mock_get: MagicMock):
         """Happy path: geocoding + AQ API both succeed."""
@@ -349,6 +404,9 @@ class TestFetchCityAirQuality:
         assert snapshot.aqi_category in {
             "Good", "Satisfactory", "Moderate", "Poor", "Very Poor", "Severe"
         }
+        assert snapshot.hourly_times == [f"{hour:02d}:00" for hour in range(24)]
+        assert snapshot.hourly_pm25 is not None
+        assert len(snapshot.hourly_pm25) == 24
         # Best window should be a formatted time range
         assert ":" in snapshot.best_ventilation_window
         assert "–" in snapshot.best_ventilation_window
@@ -364,6 +422,49 @@ class TestFetchCityAirQuality:
 
         with pytest.raises(ValueError, match="not found"):
             fetch_city_air_quality("NonExistentXYZ123")
+
+    @patch("urban_air_assistant.air_quality.requests.get")
+    def test_missing_current_pollutants_remain_none(self, mock_get: MagicMock):
+        geo_resp = MagicMock()
+        geo_resp.raise_for_status.return_value = None
+        geo_resp.json.return_value = _MOCK_GEOCODE
+
+        aq_resp = MagicMock()
+        aq_resp.raise_for_status.return_value = None
+        aq_resp.json.return_value = {
+            "current": {"pm2_5": None, "pm10": None, "nitrogen_dioxide": None, "ozone": None},
+            "hourly": {"time": [], "pm2_5": []},
+        }
+        mock_get.side_effect = [geo_resp, aq_resp]
+
+        snapshot = fetch_city_air_quality("Delhi")
+
+        assert snapshot.pm25 is None
+        assert snapshot.pm10 is None
+        assert snapshot.no2 is None
+        assert snapshot.ozone is None
+        assert snapshot.cigarette_equivalent is None
+        assert snapshot.aqi is None
+        assert snapshot.aqi_category == "Unavailable"
+        assert snapshot.best_ventilation_window == "Unavailable"
+
+    @pytest.mark.parametrize(
+        "hourly",
+        [None, {}, {"pm2_5": []}, {"pm2_5": [None, "invalid"]}],
+    )
+    def test_best_window_is_unavailable_for_malformed_hourly_data(self, hourly):
+        assert _find_best_ventilation_window(hourly) == "Unavailable"
+
+    def test_safety_notice_is_added_for_high_or_missing_aqi(self):
+        high_notice = _append_safety_notice("Open the windows.", 185, "English")
+        assert "Open the windows." in high_notice
+        assert "not a safe-ventilation recommendation" in high_notice
+
+        missing_notice = _append_safety_notice("Plan.", None, "Hindi")
+        assert "AQI उपलब्ध नहीं है" in missing_notice
+
+    def test_no_safety_notice_for_good_aqi(self):
+        assert _append_safety_notice("Plan.", 50, "English") == "Plan."
 
     @patch("urban_air_assistant.air_quality.requests.get")
     def test_cigarette_equivalent_calculated(self, mock_get: MagicMock):
@@ -399,6 +500,65 @@ class TestFetchCityAirQuality:
         parts = snapshot.best_ventilation_window.split("–")
         assert len(parts) == 2
         assert all(":" in p for p in parts)
+
+
+class TestHourlyPm25Parsing:
+    def test_present_hourly_data_is_prepared_for_chart(self, sample_snapshot):
+        times = [f"2026-11-27T{hour:02d}:00" for hour in range(24)]
+        values = [float(hour) for hour in range(24)]
+
+        parsed = _parse_hourly_pm25({"time": times, "pm2_5": values})
+
+        assert parsed is not None
+        labels, concentrations = parsed
+        assert labels == [f"{hour:02d}:00" for hour in range(24)]
+        assert concentrations == values
+
+        sample_snapshot.hourly_times = labels
+        sample_snapshot.hourly_pm25 = concentrations
+        chart_data = prepare_hourly_pm25_chart_data(sample_snapshot)
+        assert chart_data is not None
+        assert chart_data["Hour"] == labels
+        assert chart_data["PM2.5 (µg/m³)"] == concentrations
+
+    @pytest.mark.parametrize(
+        "hourly",
+        [
+            {},
+            {"time": [], "pm2_5": []},
+            {"time": [f"2026-11-27T{hour:02d}:00" for hour in range(23)],
+             "pm2_5": [float(hour) for hour in range(23)]},
+            {"time": [f"2026-11-27T{hour:02d}:00" for hour in range(24)],
+             "pm2_5": ["bad"] * 24},
+        ],
+    )
+    def test_missing_empty_or_malformed_hourly_data_returns_none(self, hourly):
+        assert _parse_hourly_pm25(hourly) is None
+
+    def test_mismatched_hourly_arrays_return_none(self):
+        times = [f"2026-11-27T{hour:02d}:00" for hour in range(24)]
+        assert _parse_hourly_pm25({"time": times, "pm2_5": [1.0] * 23}) is None
+
+    def test_chart_preparation_rejects_partial_snapshot(self, sample_snapshot):
+        sample_snapshot.hourly_times = ["00:00"]
+        sample_snapshot.hourly_pm25 = [10.0]
+        assert prepare_hourly_pm25_chart_data(sample_snapshot) is None
+
+    def test_chart_preparation_rejects_negative_or_malformed_values(self, sample_snapshot):
+        sample_snapshot.hourly_times = [f"{hour:02d}:00" for hour in range(24)]
+        sample_snapshot.hourly_pm25 = [10.0] * 23 + [-1.0]
+        assert prepare_hourly_pm25_chart_data(sample_snapshot) is None
+
+        sample_snapshot.hourly_pm25 = [10.0] * 23 + ["bad"]
+        assert prepare_hourly_pm25_chart_data(sample_snapshot) is None
+
+    @pytest.mark.parametrize("invalid", [float("nan"), float("inf"), True])
+    def test_chart_preparation_rejects_non_finite_or_boolean_values(
+        self, sample_snapshot, invalid
+    ):
+        sample_snapshot.hourly_times = [f"{hour:02d}:00" for hour in range(24)]
+        sample_snapshot.hourly_pm25 = [10.0] * 23 + [invalid]
+        assert prepare_hourly_pm25_chart_data(sample_snapshot) is None
 
 
 # ===========================================================================
@@ -518,6 +678,63 @@ class TestGetAiAdvice:
         )
         result = _build_fallback(sample_snapshot, metrics_with_purifier, "Car (Petrol)")
         assert "air purifier" in result.lower()
+
+    def test_fallback_adapts_to_asthma_sensitivity(self, sample_snapshot, sample_metrics):
+        result = _build_fallback(
+            sample_snapshot,
+            sample_metrics,
+            "Car (Petrol)",
+            sensitivity="Asthma",
+            language="English",
+        )
+        assert "Asthma" in result
+        assert "clinician's action plan" in result
+        assert "Keep windows closed" in result
+        assert "not a safe-ventilation recommendation" in result
+
+    def test_fallback_adapts_to_hindi(self, sample_snapshot, sample_metrics):
+        result = _build_fallback(
+            sample_snapshot,
+            sample_metrics,
+            "Car (Petrol)",
+            sensitivity="Kids",
+            language="Hindi",
+        )
+        assert "हिंदी" in result
+        assert "Kids" in result
+        assert "खिड़कियाँ बंद रखें" in result
+        assert "(a) कम उत्सर्जन वाली दिनचर्या" in result
+        assert "(d) सीधे प्रभाव की व्याख्या" in result
+
+    def test_fallback_adapts_to_telugu(self, sample_snapshot, sample_metrics):
+        result = _build_fallback(
+            sample_snapshot,
+            sample_metrics,
+            "Car (Petrol)",
+            sensitivity="Elderly",
+            language="Telugu",
+        )
+        assert "తెలుగు" in result
+        assert "Elderly" in result
+        assert "కిటికీలు మూసి ఉంచండి" in result
+        assert "(a) తక్కువ ఉద్గారాల రోజువారీ అలవాట్లు" in result
+        assert "(d) ప్రత్యక్ష ప్రభావం" in result
+
+    def test_prompt_warns_against_unsafe_ventilation_guidance(
+        self, sample_snapshot, sample_metrics
+    ):
+        prompt = _build_prompt(
+            sample_snapshot,
+            sample_metrics,
+            city="Delhi",
+            sensitivity="General",
+            has_purifier=False,
+            commute_mode="Car (Petrol)",
+            commute_km=10.0,
+            language="English",
+        )
+        assert "not a declaration that outdoor air is safe" in prompt
+        assert "do not recommend opening windows" in prompt
 
     def test_negative_commute_km_clamped(self, sample_snapshot, sample_metrics):
         """Negative commute_km should not raise — clamped to 0."""

@@ -25,8 +25,10 @@ from urban_air_assistant.ai_advisor import (
 )
 from urban_air_assistant.air_quality import (
     AirQualitySnapshot,
+    ImpactMetrics,
     calculate_impact_metrics,
     fetch_city_air_quality,
+    prepare_hourly_pm25_chart_data,
     sanitize_city_name,
 )
 
@@ -75,6 +77,7 @@ st.markdown(
     .aqi-poor        { background: #c53030; color: #ffffff; }
     .aqi-verypoor    { background: #702459; color: #ffffff; }
     .aqi-severe      { background: #1a202c; color: #ffffff; }
+    .aqi-unavailable { background: #4a5568; color: #ffffff; }
 
     /* High-visibility download buttons */
     div[data-testid="stDownloadButton"] > button {
@@ -173,6 +176,30 @@ def cached_fetch_air_quality(city: str) -> AirQualitySnapshot:
     return fetch_city_air_quality(city)
 
 
+@st.cache_data(ttl=600)
+def cached_get_ai_advice(
+    snapshot: AirQualitySnapshot,
+    metrics: ImpactMetrics,
+    city: str,
+    sensitivity: str,
+    has_purifier: bool,
+    commute_mode: str,
+    commute_km: float,
+    language: str,
+) -> str:
+    """Cache personalised Gemini plans for 10 minutes."""
+    return get_ai_advice(
+        snapshot=snapshot,
+        metrics=metrics,
+        city=city,
+        sensitivity=sensitivity,
+        has_purifier=has_purifier,
+        commute_mode=commute_mode,
+        commute_km=commute_km,
+        language=language,
+    )
+
+
 def _build_commute_comparison(
     snapshot: AirQualitySnapshot,
     has_purifier: bool,
@@ -201,7 +228,7 @@ def _slugify_filename(name: str) -> str:
 def _build_report_markdown(
     city: str,
     snapshot: AirQualitySnapshot,
-    metrics: object,
+    metrics: ImpactMetrics,
     sensitivity: str,
     has_purifier: bool,
     commute_mode: str,
@@ -212,17 +239,27 @@ def _build_report_markdown(
     """Format a clean downloadable Markdown report."""
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     purifier_status = "Yes (~80% indoor PM2.5 reduction)" if has_purifier else "No"
+    pm25 = f"{snapshot.pm25:.1f}" if snapshot.pm25 is not None else "Unavailable"
+    pm10 = f"{snapshot.pm10:.1f}" if snapshot.pm10 is not None else "Unavailable"
+    no2 = f"{snapshot.no2:.1f}" if snapshot.no2 is not None else "Unavailable"
+    ozone = f"{snapshot.ozone:.1f}" if snapshot.ozone is not None else "Unavailable"
+    cigarettes = (
+        f"{snapshot.cigarette_equivalent:.1f}"
+        if snapshot.cigarette_equivalent is not None
+        else "Unavailable"
+    )
 
+    aqi_display = str(snapshot.aqi) if snapshot.aqi is not None else "Unavailable"
     return (
         f"# Urban Air Quality Action Plan — {city}\n\n"
         f"- **Generated:** {timestamp}\n"
-        f"- **CPCB AQI:** {snapshot.aqi} ({snapshot.aqi_category})\n"
-        f"- **Pollutants:** PM2.5 {snapshot.pm25:.1f} µg/m³ | "
-        f"PM10 {snapshot.pm10:.1f} µg/m³ | "
-        f"NO₂ {snapshot.no2:.1f} µg/m³ | "
-        f"Ozone {snapshot.ozone:.1f} µg/m³\n"
-        f"- **Best Ventilation Window:** {snapshot.best_ventilation_window}\n"
-        f"- **Cigarette-Equivalent Exposure:** {snapshot.cigarette_equivalent:.1f} cigarettes/day\n"
+        f"- **CPCB AQI:** {aqi_display} ({snapshot.aqi_category})\n"
+        f"- **Pollutants:** PM2.5 {pm25} µg/m³ | "
+        f"PM10 {pm10} µg/m³ | "
+        f"NO₂ {no2} µg/m³ | "
+        f"Ozone {ozone} µg/m³\n"
+        f"- **Lowest-PM2.5 Window:** {snapshot.best_ventilation_window}\n"
+        f"- **Cigarette-Equivalent Exposure:** {cigarettes} cigarettes/day\n"
         f"- **Health Risk:** {metrics.health_risk_label} — {metrics.health_risk_detail}\n"
         f"- **Commute:** {commute_mode} ({commute_km:.1f} km one-way) | "
         f"Daily CO₂: {metrics.daily_co2_kg:.2f} kg | "
@@ -256,15 +293,17 @@ _AQI_CLASS_MAP = {
     "Poor": "aqi-poor",
     "Very Poor": "aqi-verypoor",
     "Severe": "aqi-severe",
+    "Unavailable": "aqi-unavailable",
 }
 
 
-def _aqi_badge(category: str, aqi: int, emoji: str) -> str:
-    css_class = _AQI_CLASS_MAP.get(category, "aqi-severe")
+def _aqi_badge(category: str, aqi: int | None, emoji: str) -> str:
+    css_class = _AQI_CLASS_MAP.get(category, "aqi-unavailable")
+    aqi_label = f"AQI {aqi}" if aqi is not None else "AQI unavailable"
     return (
         f'<span class="aqi-badge {css_class}" role="status" '
-        f'aria-label="AQI {aqi} — {category}">'
-        f"{emoji} {category} (AQI {aqi})</span>"
+        f'aria-label="{aqi_label} — {category}">'
+        f"{emoji} {category} ({aqi_label})</span>"
     )
 
 
@@ -327,7 +366,7 @@ with st.sidebar.form("profile_form", clear_on_submit=False):
 
     submitted = st.form_submit_button(
         "🔍 Analyse Air Quality",
-        use_container_width=True,
+        width="stretch",
         type="primary",
     )
 
@@ -350,21 +389,21 @@ p_col1, p_col2, p_col3 = st.columns(3)
 with p_col1:
     st.button(
         "🚨 Delhi · Petrol Car (15 km)",
-        use_container_width=True,
+        width="stretch",
         on_click=_apply_preset,
         args=("delhi_severe",),
     )
 with p_col2:
     st.button(
         "🌿 Bengaluru · Asthma + Purifier",
-        use_container_width=True,
+        width="stretch",
         on_click=_apply_preset,
         args=("bengaluru_clean",),
     )
 with p_col3:
     st.button(
         "🇮🇳 Mumbai · Bus (Hindi)",
-        use_container_width=True,
+        width="stretch",
         on_click=_apply_preset,
         args=("mumbai_moderate",),
     )
@@ -430,37 +469,69 @@ st.markdown(
 col1, col2, col3, col4 = st.columns(4)
 
 with col1:
+    pm25_display = f"{snapshot.pm25:.1f}" if snapshot.pm25 is not None else "Unavailable"
     st.markdown(
-        f'<div class="metric-card"><h4>PM2.5 (µg/m³)</h4><p>{snapshot.pm25:.1f}</p></div>',
+        f'<div class="metric-card"><h4>PM2.5 (µg/m³)</h4><p>{pm25_display}</p></div>',
         unsafe_allow_html=True,
     )
 with col2:
+    pm10_display = f"{snapshot.pm10:.1f}" if snapshot.pm10 is not None else "Unavailable"
     st.markdown(
-        f'<div class="metric-card"><h4>PM10 (µg/m³)</h4><p>{snapshot.pm10:.1f}</p></div>',
+        f'<div class="metric-card"><h4>PM10 (µg/m³)</h4><p>{pm10_display}</p></div>',
         unsafe_allow_html=True,
     )
 with col3:
+    no2_display = f"{snapshot.no2:.1f}" if snapshot.no2 is not None else "Unavailable"
     st.markdown(
-        f'<div class="metric-card"><h4>NO₂ (µg/m³)</h4><p>{snapshot.no2:.1f}</p></div>',
+        f'<div class="metric-card"><h4>NO₂ (µg/m³)</h4><p>{no2_display}</p></div>',
         unsafe_allow_html=True,
     )
 with col4:
+    ozone_display = f"{snapshot.ozone:.1f}" if snapshot.ozone is not None else "Unavailable"
     st.markdown(
-        f'<div class="metric-card"><h4>Ozone (µg/m³)</h4><p>{snapshot.ozone:.1f}</p></div>',
+        f'<div class="metric-card"><h4>Ozone (µg/m³)</h4><p>{ozone_display}</p></div>',
         unsafe_allow_html=True,
     )
 
 col_a, col_b = st.columns(2)
 with col_a:
     st.info(
-        f"🪟 **Best Ventilation Window:** {snapshot.best_ventilation_window}",
+        f"🕒 **Lowest-PM2.5 Window:** {snapshot.best_ventilation_window}",
         icon="🌬️",
     )
 with col_b:
+    cigarettes_display = (
+        f"{snapshot.cigarette_equivalent:.1f}"
+        if snapshot.cigarette_equivalent is not None
+        else "Unavailable"
+    )
     st.warning(
-        f"🚬 **Cigarette-equivalent exposure:** {snapshot.cigarette_equivalent:.1f} cigarettes/day",
+        f"🚬 **Cigarette-equivalent exposure:** {cigarettes_display} cigarettes/day",
         icon="⚠️",
     )
+
+# ---------------------------------------------------------------------------
+# 24-hour PM2.5 trend
+# ---------------------------------------------------------------------------
+
+with st.expander("🕒 24-Hour PM2.5 Trend"):
+    chart_data = prepare_hourly_pm25_chart_data(snapshot)
+    if chart_data is not None:
+        hourly_df = pd.DataFrame(chart_data)
+        st.bar_chart(
+            hourly_df,
+            x="Hour",
+            y="PM2.5 (µg/m³)",
+            x_label="Hour",
+            y_label="PM2.5 (µg/m³)",
+            alt="Hourly PM2.5 concentration from 00:00 through 23:00",
+        )
+        st.caption(
+            "Source: Open-Meteo hourly air quality data. "
+            "Informational guidance only, not medical advice."
+        )
+    else:
+        st.caption("Hourly PM2.5 data is unavailable for this location.")
 
 # ---------------------------------------------------------------------------
 # Section 2 — Impact Metrics
@@ -521,7 +592,7 @@ with st.expander(
         has_purifier=active_has_purifier,
         commute_km=active_commute_km,
     )
-    st.dataframe(comparison_df, use_container_width=True, hide_index=True)
+    st.dataframe(comparison_df, width="stretch", hide_index=True)
 
 # ---------------------------------------------------------------------------
 # Section 3 — AI-Generated Plan & Export
@@ -534,8 +605,21 @@ st.caption(
     f"Language: **{active_language}** | Commute: **{active_commute_mode}** ({active_commute_km:.0f} km)"
 )
 
+if snapshot.aqi is None:
+    st.warning(
+        "Current pollutant data is unavailable. Check current outdoor conditions before "
+        "deciding whether to open windows or exercise outside.",
+        title="AQI unavailable",
+    )
+elif snapshot.aqi > 100:
+    st.warning(
+        "This is only the lowest forecast PM2.5 period, not a safe-ventilation window. "
+        "Keep windows closed while outdoor air is polluted and avoid outdoor exertion.",
+        title="Outdoor air remains polluted",
+    )
+
 with st.spinner("Generating your personalised plan with Gemini AI…"):
-    advice = get_ai_advice(
+    advice = cached_get_ai_advice(
         snapshot=snapshot,
         metrics=metrics,
         city=city,
@@ -570,7 +654,7 @@ with dl_col1:
         data=report_md,
         file_name=f"{slug_city}_air_quality_plan.md",
         mime="text/markdown",
-        use_container_width=True,
+        width="stretch",
         help="Download the full metrics and AI sustainability plan as Markdown.",
     )
 with dl_col2:
@@ -579,7 +663,7 @@ with dl_col2:
         data=report_txt,
         file_name=f"{slug_city}_air_quality_plan.txt",
         mime="text/plain",
-        use_container_width=True,
+        width="stretch",
         help="Download a plain-text version of your plan.",
     )
 
