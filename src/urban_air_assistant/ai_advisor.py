@@ -17,6 +17,7 @@ import re
 from typing import TYPE_CHECKING
 
 from dotenv import load_dotenv
+from streamlit.errors import StreamlitSecretNotFoundError
 
 if TYPE_CHECKING:
     from urban_air_assistant.air_quality import AirQualitySnapshot, ImpactMetrics
@@ -157,15 +158,15 @@ def _load_api_key() -> str | None:
     if key:
         return key.strip()
 
-    # Attempt Streamlit secrets (only available when running under Streamlit)
+    # Attempt Streamlit secrets (only available when configured for the app).
     try:
         import streamlit as st  # noqa: PLC0415
 
         key = st.secrets.get("GEMINI_API_KEY")  # type: ignore[attr-defined]
         if key:
             return str(key).strip()
-    except Exception:  # noqa: BLE001
-        pass
+    except StreamlitSecretNotFoundError:
+        return None
 
     return None
 

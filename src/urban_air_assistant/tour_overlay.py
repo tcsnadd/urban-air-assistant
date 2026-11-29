@@ -1,6 +1,7 @@
 """Inline Streamlit component for the guided-tour spotlight overlay."""
 
 import streamlit as st
+from streamlit.components.v2.types import ComponentRenderer
 
 _HTML = """
 <div id="urban-air-tour-root"></div>
@@ -447,7 +448,8 @@ export default function (component) {
 
 
 @st.cache_resource
-def register_tour_overlay():
+def register_tour_overlay() -> ComponentRenderer:
+    """Register and return the guided-tour spotlight component."""
     return st.components.v2.component(
         "urban_air_assistant_tour_overlay",
         html=_HTML,

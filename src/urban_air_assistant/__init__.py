@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from urban-air-assistant!")
+"""Core logic for the Urban Air Quality Assistant."""

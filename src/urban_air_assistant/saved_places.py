@@ -15,6 +15,7 @@ class SavedPlace(TypedDict):
 
 
 def parse_saved_places(raw: str) -> list[SavedPlace]:
+    """Parse and validate a JSON list of saved places."""
     try:
         value = json.loads(raw)
     except (TypeError, json.JSONDecodeError) as exc:
@@ -49,6 +50,7 @@ def parse_saved_places(raw: str) -> list[SavedPlace]:
 
 
 def save_place(places: list[SavedPlace], city: str, label: str) -> list[SavedPlace]:
+    """Return a new list with the city added or its existing label updated."""
     if label not in PLACE_LABELS:
         raise ValueError("Choose Home, Work, or Other for the place label.")
     clean_city = sanitize_city_name(city)
@@ -67,5 +69,6 @@ def save_place(places: list[SavedPlace], city: str, label: str) -> list[SavedPla
 
 
 def remove_place(places: list[SavedPlace], city: str) -> list[SavedPlace]:
+    """Return saved places without the matching city."""
     normalized_city = sanitize_city_name(city).casefold()
     return [place for place in places if place["city"].casefold() != normalized_city]

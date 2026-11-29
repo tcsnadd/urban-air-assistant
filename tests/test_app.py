@@ -1,13 +1,4 @@
-"""
-tests/test_app.py — Comprehensive pytest suite for Urban Air Quality Assistant.
-
-Coverage
---------
-* calculate_cpcb_pm25_aqi  — all 6 CPCB categories + edge cases
-* calculate_impact_metrics — with/without purifier, all commute modes
-* fetch_city_air_quality   — mocked success + city-not-found error
-* get_ai_advice            — input sanitisation + deterministic fallback
-"""
+"""Unit and Streamlit interaction tests for the air-quality assistant."""
 
 from __future__ import annotations
 
@@ -15,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from streamlit.errors import StreamlitSecretNotFoundError
 from streamlit.testing.v1 import AppTest
 
 import urban_air_assistant.ai_advisor as ai_advisor_module
@@ -354,6 +346,35 @@ class TestReportFormatting:
     )
     def test_slugify_filename(self, city, expected):
         assert slugify_filename(city) == expected
+
+
+class TestApiKeyLoading:
+    def test_missing_streamlit_secrets_returns_no_key(self, monkeypatch):
+        import streamlit
+
+        monkeypatch.setattr(ai_advisor_module, "load_dotenv", lambda: None)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.setattr(
+            streamlit,
+            "secrets",
+            MagicMock(get=MagicMock(side_effect=StreamlitSecretNotFoundError("not configured"))),
+        )
+
+        assert ai_advisor_module._load_api_key() is None
+
+    def test_unexpected_streamlit_secret_error_is_not_silenced(self, monkeypatch):
+        import streamlit
+
+        monkeypatch.setattr(ai_advisor_module, "load_dotenv", lambda: None)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.setattr(
+            streamlit,
+            "secrets",
+            MagicMock(get=MagicMock(side_effect=RuntimeError("unexpected failure"))),
+        )
+
+        with pytest.raises(RuntimeError, match="unexpected failure"):
+            ai_advisor_module._load_api_key()
 
 
 class TestCpcbOverallAqi:

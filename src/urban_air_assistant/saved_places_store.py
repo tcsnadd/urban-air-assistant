@@ -1,6 +1,7 @@
 """Device-local storage component for saved places."""
 
 import streamlit as st
+from streamlit.components.v2.types import ComponentRenderer
 
 _HTML = '<div id="urban-air-saved-places-store"></div>'
 
@@ -51,7 +52,8 @@ export default function (component) {
 
 
 @st.cache_resource
-def register_saved_places_store():
+def register_saved_places_store() -> ComponentRenderer:
+    """Register and return the browser local-storage component."""
     return st.components.v2.component(
         "urban_air_assistant_saved_places_store",
         html=_HTML,
