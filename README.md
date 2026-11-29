@@ -45,8 +45,11 @@ graph TD
 | `src/urban_air_assistant/ai_advisor.py` | Gemini client, prompt builder, fallback |
 | `src/urban_air_assistant/saved_places.py` | Validation and management for saved places |
 | `src/urban_air_assistant/saved_places_store.py` | Device-local browser storage component |
+| `src/urban_air_assistant/reports.py` | Markdown/text report generation and safe filenames |
+| `src/urban_air_assistant/tour_state.py` | Pure state helpers for the guided tour |
+| `src/urban_air_assistant/tour_overlay.py` | Interactive guided-tour spotlight component |
 | `app.py` | Streamlit UI — accessible, responsive |
-| `tests/test_app.py` | pytest suite — 40+ unit tests |
+| `tests/test_app.py` | pytest suite for calculations, fallbacks, report generation, and UI flows |
 
 ---
 
@@ -131,6 +134,7 @@ uv run pytest --tb=short -q
 - `calculate_impact_metrics` — with/without purifier, every commute mode, zero distance
 - `fetch_city_air_quality` — mocked success, city-not-found error, cigarette-equivalent calculation, ventilation window format
 - `get_ai_advice` — input sanitisation for city/sensitivity/language/commute, deterministic fallback when key is missing, fallback template content verification
+- Hourly PM2.5 parsing/chart preparation, guided-tour state, saved-place validation and management, report generation, and UI interaction flows
 
 ---
 
@@ -182,7 +186,7 @@ Expected output: `All checks passed.`
 | **Code Quality** | Type annotations, dataclasses, docstrings, single-responsibility modules, ruff-clean |
 | **Security** | Dual-source key loading, input sanitisation, no hardcoded secrets, `.gitignore` for `.env` |
 | **Efficiency** | `@st.cache_data(ttl=600)` for API calls, single Open-Meteo request per city per 10 min |
-| **Testing** | 40+ pytest unit tests, all mocked, 100% pass rate |
+| **Testing** | 100+ automated pytest cases covering calculations, fallbacks, UI flows, and saved places |
 | **Accessibility** | Color + text AQI badges, explicit form labels, logical heading hierarchy, ARIA attributes |
 | **Problem Alignment** | Real CPCB AQI, live pollutant data, multilingual AI plan, deterministic impact metrics |
 
@@ -191,3 +195,53 @@ Expected output: `All checks passed.`
 ## 📄 License
 
 MIT
+
+---
+
+## 🎤 Feature Guide for a Demo
+
+Use this section as a quick guide when explaining the app to judges or new users.
+
+### What users can do
+
+1. **Choose a city and household profile**
+   - Enter an Indian city and select a household sensitivity group: General, Kids, Elderly, or Asthma.
+   - Set whether the household has an air purifier, choose a commute mode and one-way distance, and choose English, Hindi, or Telugu for the plan.
+   - Use one of three quick sample profiles to fill in example settings for Delhi, Bengaluru, or Mumbai and start the check.
+
+2. **Save places for repeat checks**
+   - Save up to five checked cities on the current browser and device, labelled Home, Work, or Other.
+   - Select a saved place to fetch its results using the current household profile; edit its label or remove it when needed.
+   - Saved places use browser storage only. There is no account, GPS tracking, or cross-device syncing.
+
+3. **Review current air-quality information**
+   - The app looks up the city and retrieves current pollutant readings from Open-Meteo: PM2.5, PM10, NO₂, and ozone.
+   - It calculates a CPCB PM2.5-based AQI, then displays the AQI category with both color and text.
+   - When hourly observations are available, an expandable chart shows the 24-hour PM2.5 trend. Missing hourly data is shown as unavailable rather than invented.
+   - It also displays a relative lowest-PM2.5 forecast period and an estimated cigarette-equivalent exposure indicator. These are informational estimates, not safety guarantees or medical advice.
+
+4. **Understand household and commute impacts**
+   - See the estimated health-risk guidance, daily and monthly commute CO₂, potential monthly savings from switching to Metro/Train, and the estimated indoor PM2.5 improvement when a purifier is selected.
+   - Expand the commute comparison to compare estimated monthly CO₂ across all supported modes: petrol car, diesel car, motorcycle, bus, Metro/Train, bicycle, walking, and electric vehicle.
+   - Estimates depend on the selected profile and the app's assumptions; they are not personal exposure measurements.
+
+5. **Get and export a tailored action plan**
+   - The Gemini-generated plan uses the selected city, pollutants, household sensitivity, purifier status, commute, and calculated impacts.
+   - The plan is organized around a lower-emission routine, indoor air-quality actions, sustainable alternatives, and direct impact explanations.
+   - If Gemini is unavailable or its key/quota cannot be used, a deterministic localized fallback plan is provided.
+   - Download the metrics and plan as Markdown (`.md`) or plain text (`.txt`).
+
+6. **Take the guided tour**
+   - The optional four-step spotlight tour points out city/profile selection, live pollutants and the hourly chart, commute comparison, and the action plan with exports.
+   - Users can move backward or forward, finish, or skip the tour. It is an introduction to the interface, not a substitute for running an analysis.
+
+### Short explanation to say aloud
+
+> “This app combines Open-Meteo air-quality data with CPCB AQI calculations and a household profile. It shows pollutant readings and, when available, the hourly PM2.5 trend; estimates commute emissions and household impacts; then produces a tailored action plan with Gemini or an offline fallback. Users can compare commute options, export the plan, and save regular places locally on their device.”
+
+### Important limitations to mention
+
+- Air-quality readings and hourly forecasts depend on Open-Meteo coverage and availability; chart data may be unavailable for some requests.
+- The AQI shown is calculated from PM2.5 using CPCB breakpoints; it is not a full official CPCB station feed.
+- CO₂, health-risk, purifier-improvement, and cigarette-equivalent values are estimates for informational guidance, not measurements or medical advice.
+- Gemini-powered advice requires a configured API key and is subject to the provider's availability and usage limits; the fallback keeps a basic plan available.

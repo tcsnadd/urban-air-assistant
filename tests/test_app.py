@@ -41,6 +41,11 @@ from urban_air_assistant.air_quality import (
     prepare_hourly_pm25_chart_data,
     sanitize_city_name,
 )
+from urban_air_assistant.reports import (
+    build_report_markdown,
+    build_report_text,
+    slugify_filename,
+)
 from urban_air_assistant.saved_places import (
     MAX_SAVED_PLACES,
     parse_saved_places,
@@ -309,6 +314,46 @@ class TestSavedPlaces:
         assert app.session_state["has_analyzed"] is True
         assert app.session_state["saved_places_message"] == ""
         assert fetched_cities == ["Bengaluru"]
+
+
+class TestReportFormatting:
+    def test_build_markdown_report_includes_current_metrics_and_advice(
+        self, sample_snapshot, sample_metrics
+    ):
+        report = build_report_markdown(
+            city="Delhi",
+            snapshot=sample_snapshot,
+            metrics=sample_metrics,
+            sensitivity="Kids",
+            has_purifier=True,
+            commute_mode="Bus",
+            commute_km=8.5,
+            language="Hindi",
+            advice="Choose public transit when practical.",
+        )
+
+        assert "# Urban Air Quality Action Plan — Delhi" in report
+        assert "**CPCB AQI:** 185 (Moderate)" in report
+        assert "PM2.5 72.5 µg/m³" in report
+        assert "Monthly CO₂: 84.5 kg" in report
+        assert "Kids | **Purifier Installed:** Yes" in report
+        assert "Choose public transit when practical." in report
+        assert "not medical advice" in report
+
+    def test_build_plain_text_removes_markdown_formatting(self):
+        report = build_report_text("# Plan\n\n**AQI:** 42\n\n## Advice\nBreathe easy.")
+
+        assert report == "Plan\n\nAQI: 42\n\nAdvice\nBreathe easy."
+
+    @pytest.mark.parametrize(
+        ("city", "expected"),
+        [
+            (" Bengaluru, India! ", "bengaluru_india"),
+            ("!!!", "air_quality"),
+        ],
+    )
+    def test_slugify_filename(self, city, expected):
+        assert slugify_filename(city) == expected
 
 
 class TestCpcbOverallAqi:
